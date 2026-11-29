@@ -39,6 +39,7 @@ export interface CalculationResult {
   predictedDay120: number | null;
   classification: Classification;
   classificationNote: string | null;
+  invalidPlateletRowIds: string[];
   // Dynamic LME model predictions
   eventRate2yr: number | null;  // 2-year event rate percentage (0-100)
   slopeAtLandmark: number | null;  // Rate of change in log2EASIX

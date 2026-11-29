@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
 import type { LabRow } from '../types';
+import { invalidPlateletCount, parsePlateletCount, retainInvalidPlateletCount } from './platelets';
 
 interface ParsedLab {
     date: Date;
@@ -13,6 +14,7 @@ export interface FileParseResult {
     missingValues: number;
     outOfRange: number;
     complete: number;
+    invalidPlatelets?: number;
     error?: string;
     needsTransplantDate?: boolean;
 }
@@ -161,12 +163,16 @@ const consolidateSameDayLabs = (labs: ParsedLab[]): ParsedLab[] => {
                           dayLabs.some(l => l.creatinine !== undefined) &&
                           dayLabs.some(l => l.platelets !== undefined);
 
-        if (hasAllLabs) {
+        const invalidPlatelet = dayLabs.find(l => invalidPlateletCount(l.platelets));
+        if (invalidPlatelet && !hasAllLabs) {
+            // Keep the day visible for correction even if other labs are missing.
+            consolidated.push(invalidPlatelet);
+        } else if (hasAllLabs) {
             const consolidatedLab: ParsedLab = {
                 date: dayLabs[0].date,
                 ldh: Math.max(...dayLabs.filter(l => l.ldh !== undefined).map(l => l.ldh!)),
                 creatinine: Math.max(...dayLabs.filter(l => l.creatinine !== undefined).map(l => l.creatinine!)),
-                platelets: Math.min(...dayLabs.filter(l => l.platelets !== undefined).map(l => l.platelets!))
+                platelets: invalidPlatelet ? invalidPlatelet.platelets : Math.min(...dayLabs.filter(l => l.platelets !== undefined).map(l => l.platelets!))
             };
             consolidated.push(consolidatedLab);
         }
@@ -222,9 +228,8 @@ const parseStandardFormat = (data: any[][], transplantDate: Date | null, formatH
             if (!isNaN(val)) lab.creatinine = val;
         }
 
-        if (plateletsIdx !== -1 && row[plateletsIdx]) {
-            const val = parseFloat(row[plateletsIdx]);
-            if (!isNaN(val)) lab.platelets = val;
+        if (plateletsIdx !== -1) {
+            lab.platelets = parsePlateletCount(row[plateletsIdx]);
         }
 
         labs.push(lab);
@@ -310,9 +315,8 @@ const parseTransposedFormat = (data: any[][], transplantDate: Date | null, forma
             if (!isNaN(val)) lab.creatinine = val;
         }
 
-        if (plateletsRowIdx !== -1 && data[plateletsRowIdx][col]) {
-            const val = parseFloat(data[plateletsRowIdx][col]);
-            if (!isNaN(val)) lab.platelets = val;
+        if (plateletsRowIdx !== -1) {
+            lab.platelets = parsePlateletCount(data[plateletsRowIdx][col]);
         }
 
         labs.push(lab);
@@ -344,10 +348,11 @@ const parseKeyValueFormat = (data: any[][], transplantDate: Date | null, formatH
         if (!row || row.length === 0) continue;
 
         const labName = String(row[labNameIdx]).toLowerCase();
-        const value = parseFloat(row[valueIdx]);
+        const isPlatelet = labName.includes('platelet') || labName.includes('plt');
+        const value = isPlatelet ? parsePlateletCount(row[valueIdx]) : parseFloat(row[valueIdx]);
 
 
-        if (isNaN(value)) {
+        if (value === undefined || (!isPlatelet && isNaN(value))) {
             continue;
         }
 
@@ -378,8 +383,8 @@ const parseKeyValueFormat = (data: any[][], transplantDate: Date | null, formatH
             lab.ldh = value;
         } else if (labName.includes('creat') || labName.includes('cr')) {
             lab.creatinine = value;
-        } else if (labName.includes('platelet') || labName.includes('plt')) {
-            lab.platelets = value;
+        } else if (isPlatelet) {
+            lab.platelets = retainInvalidPlateletCount(lab.platelets, value);
         }
     }
 
@@ -405,16 +410,26 @@ const parsePastedFormat = (data: any[][], transplantDate: Date | null, formatHin
         }
 
         // Check if all cells are empty or whitespace
-        const hasContent = row.some(cell => cell && String(cell).trim());
+        const hasContent = row.some(cell => cell != null && String(cell).trim());
         if (!hasContent) {
             lastLabName = null; // Reset lab name on empty row
             continue;
         }
 
         const firstCell = row[0];
-        if (!firstCell || String(firstCell).trim() === '') continue;
+        if (firstCell == null || String(firstCell).trim() === '') continue;
 
         const firstCellStr = String(firstCell).toLowerCase().trim();
+
+        // A numeric platelet value on the line below its label is not an Excel date.
+        if (currentLab && lastLabName === 'platelets') {
+            const count = parsePlateletCount(firstCell);
+            if (count !== undefined && !Number.isNaN(count)) {
+                currentLab.platelets = retainInvalidPlateletCount(currentLab.platelets, count);
+                lastLabName = null;
+                continue;
+            }
+        }
 
         // Try to parse as date (real date with slashes/dashes/etc)
         const possibleDate = parseDate(firstCell, formatHint);
@@ -456,6 +471,11 @@ const parsePastedFormat = (data: any[][], transplantDate: Date | null, formatHin
         if (currentLab && (isLdhName || isCreatinineName || isPlateletsName)) {
             // Check if value is in second column
             const secondCell = row[1];
+            if (isPlateletsName && parsePlateletCount(secondCell) !== undefined) {
+                currentLab.platelets = retainInvalidPlateletCount(currentLab.platelets, parsePlateletCount(secondCell));
+                lastLabName = null;
+                continue;
+            }
             if (secondCell) {
                 const val = parseFloat(secondCell);
                 if (!isNaN(val)) {
@@ -464,9 +484,6 @@ const parsePastedFormat = (data: any[][], transplantDate: Date | null, formatHin
                         lastLabName = null;
                     } else if (isCreatinineName) {
                         currentLab.creatinine = val;
-                        lastLabName = null;
-                    } else if (isPlateletsName) {
-                        currentLab.platelets = val;
                         lastLabName = null;
                     }
                     continue;
@@ -482,14 +499,17 @@ const parsePastedFormat = (data: any[][], transplantDate: Date | null, formatHin
 
         // Check if this might be a value for the previous lab name
         if (currentLab && lastLabName) {
+            if (lastLabName === 'platelets') {
+                currentLab.platelets = retainInvalidPlateletCount(currentLab.platelets, parsePlateletCount(firstCell));
+                lastLabName = null;
+                continue;
+            }
             const val = parseFloat(firstCell);
             if (!isNaN(val)) {
                 if (lastLabName === 'ldh') {
                     currentLab.ldh = val;
                 } else if (lastLabName === 'creatinine') {
                     currentLab.creatinine = val;
-                } else if (lastLabName === 'platelets') {
-                    currentLab.platelets = val;
                 }
                 lastLabName = null; // Reset after assigning value
             }
@@ -593,6 +613,7 @@ const convertToLabRows = (
     let missingValues = 0;
     let outOfRange = 0;
     let complete = 0;
+    let invalidPlatelets = 0;
 
     for (const lab of consolidatedLabs) {
         if (!transplantDate) {
@@ -609,8 +630,10 @@ const convertToLabRows = (
         }
 
         // Check for missing values
-        const hasMissing = !lab.ldh || !lab.creatinine || !lab.platelets;
-        if (hasMissing) {
+        const hasMissing = !lab.ldh || !lab.creatinine || lab.platelets === undefined;
+        if (invalidPlateletCount(lab.platelets)) {
+            invalidPlatelets++;
+        } else if (hasMissing) {
             missingValues++;
         } else {
             complete++;
@@ -630,6 +653,7 @@ const convertToLabRows = (
         missingValues,
         outOfRange,
         complete,
+        invalidPlatelets,
         needsTransplantDate
     };
 };

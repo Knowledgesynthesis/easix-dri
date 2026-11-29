@@ -59,19 +59,23 @@ const App: React.FC = () => {
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     const calculation = useEasixCalculation(labRows, dri);
+    const invalidPlateletRows = new Set(calculation.invalidPlateletRowIds);
 
     const addRow = () => {
+        setResults(null);
         setLabRows(prev => [...prev, { id: crypto.randomUUID(), day: '', ldh: '', creatinine: '', platelets: '' }]);
     };
     const removeRow = (id: string) => {
+        setResults(null);
         setLabRows(prev => prev.filter(row => row.id !== id));
     };
     const updateRow = (id: string, field: keyof Omit<LabRow, 'id'>, value: string) => {
+        setResults(null);
         setLabRows(prev => prev.map(row => row.id === id ? { ...row, [field]: value } : row));
     };
 
     const handleCompute = () => {
-        setResults(calculation);
+        setResults(invalidPlateletRows.size ? null : calculation);
     };
 
     const handleClear = () => {
@@ -97,6 +101,7 @@ const App: React.FC = () => {
             fileInputRef.current.value = '';
         }
 
+        setResults(null);
         const result = await parseFile(file, transplantDate || null);
 
         if (result.needsTransplantDate) {
@@ -123,12 +128,16 @@ const App: React.FC = () => {
             messages.push(`⚠ ${result.missingValues} ${result.missingValues === 1 ? 'entry has' : 'entries have'} missing values (can be filled manually)`);
         }
 
+        if (result.invalidPlatelets) {
+            messages.push(`⚠ ${result.invalidPlatelets} imported ${result.invalidPlatelets === 1 ? 'entry has an invalid platelet count' : 'entries have invalid platelet counts'}. Correct or remove the flagged entries before computing.`);
+        }
+
         if (result.outOfRange > 0) {
             messages.push(`ℹ ${result.outOfRange} ${result.outOfRange === 1 ? 'entry' : 'entries'} outside day 20-120 ${result.outOfRange === 1 ? 'was' : 'were'} excluded`);
         }
 
         setUploadMessage({
-            type: result.missingValues > 0 ? 'warning' : 'success',
+            type: result.missingValues > 0 || result.invalidPlatelets ? 'warning' : 'success',
             text: messages.join('. ')
         });
     };
@@ -221,9 +230,10 @@ const App: React.FC = () => {
                                             <MiniGauge value={parseFloat(row.creatinine) || null} range={[0.74, 1.35]} label="Range" labType="creatinine" />
                                         </div>
                                         <div>
-                                            <label className="block text-xs text-gray-400 mb-0.5">Platelets (×10⁹/L)</label>
-                                            <input type="number" value={row.platelets} onChange={e => updateRow(row.id, 'platelets', e.target.value)} placeholder="e.g. 150" className="w-full bg-gray-700 border-gray-600 rounded-md shadow-sm focus:ring-cyan-500 focus:border-cyan-500 text-sm p-1.5"/>
-                                            <MiniGauge value={parseFloat(row.platelets) || null} range={[150, 400]} label="Range" labType="platelets" />
+                                            <label htmlFor={`platelets-${row.id}`} className="block text-xs text-gray-400 mb-0.5">Platelets (×10⁹/L)</label>
+                                            <input id={`platelets-${row.id}`} type="text" inputMode="decimal" aria-invalid={invalidPlateletRows.has(row.id)} aria-describedby={invalidPlateletRows.has(row.id) ? `platelet-error-${row.id}` : undefined} value={row.platelets} onChange={e => updateRow(row.id, 'platelets', e.target.value)} placeholder="e.g. 150" className="w-full bg-gray-700 border-gray-600 rounded-md shadow-sm focus:ring-cyan-500 focus:border-cyan-500 text-sm p-1.5"/>
+                                            {invalidPlateletRows.has(row.id) && <p id={`platelet-error-${row.id}`} className="mt-1 text-xs text-red-300">Enter a platelet count greater than zero, or remove this row if missing.</p>}
+                                            <MiniGauge value={invalidPlateletRows.has(row.id) ? null : parseFloat(row.platelets) || null} range={[150, 400]} label="Range" labType="platelets" />
                                         </div>
                                     </div>
                                 ))}
@@ -270,7 +280,7 @@ const App: React.FC = () => {
                             <label htmlFor="dri" className="block text-xs font-medium text-gray-300 mb-0.5">
                                 High/Very High vs. Low/Intermediate (required for mortality rate prediction)
                             </label>
-                            <select id="dri" value={dri} onChange={e => setDri(e.target.value as DRI)} className="w-full bg-gray-700 border-gray-600 rounded-md p-1.5 text-sm focus:ring-cyan-500 focus:border-cyan-500">
+                            <select id="dri" value={dri} onChange={e => { setResults(null); setDri(e.target.value as DRI); }} className="w-full bg-gray-700 border-gray-600 rounded-md p-1.5 text-sm focus:ring-cyan-500 focus:border-cyan-500">
                                 <option value="">Select...</option>
                                 {Object.values(DRI).map(d => <option key={d} value={d}>{d}</option>)}
                             </select>
@@ -293,7 +303,12 @@ const App: React.FC = () => {
                     {/* Right Column: Outputs */}
                     <div className="space-y-3">
                         <div className="bg-gray-800 p-3 rounded-lg shadow-lg">
-                             {results ? (
+                             {invalidPlateletRows.size > 0 ? (
+                                <div role="status">
+                                    <h2 className="text-lg font-semibold mb-2 text-white">Dynamic Prediction</h2>
+                                    <p className="text-sm font-semibold text-amber-200">Estimate withheld. Correct or remove the flagged platelet entries, then compute again.</p>
+                                </div>
+                             ) : results ? (
                                 <div className="space-y-3">
                                     <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 bg-gray-900/50 p-2 rounded-lg">
                                         <h2 className="text-lg font-semibold text-white">Dynamic Prediction</h2>

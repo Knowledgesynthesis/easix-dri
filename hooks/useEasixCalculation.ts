@@ -3,6 +3,7 @@ import type { LabRow, Point, CalculationResult, Classification } from '../types'
 import { DRI } from '../types';
 import { predictDynamicEASIX } from '../dynamicModel';
 import type { PatientObservation } from '../dynamicModel';
+import { invalidPlateletCount, parsePlateletCount } from '../utils/platelets';
 
 const EPS = 1e-9;
 const DAY_RANGE = { min: 20, max: 120 };
@@ -16,18 +17,24 @@ const encodeDri = (value: DRI | '' | undefined): number | null => {
   return null;
 };
 
-export const useEasixCalculation = (
+export const calculateEasix = (
   labRows: LabRow[],
   driSelection: DRI | ''
 ): CalculationResult => {
-  return useMemo(() => {
+    const invalidPlateletRowIds = labRows.filter(row => {
+      const day = parseFloat(row.day);
+      const excludedDay = Number.isFinite(day) && (day < DAY_RANGE.min || day > DAY_RANGE.max);
+      return !excludedDay && invalidPlateletCount(parsePlateletCount(row.platelets));
+    }).map(row => row.id);
+
     // 1. Process lab rows into points
     const labPoints: Point[] = labRows
       .map(row => {
         const day = parseFloat(row.day);
         const ldh = parseFloat(row.ldh);
         const cr = parseFloat(row.creatinine);
-        const plt = parseFloat(row.platelets);
+        const plt = parsePlateletCount(row.platelets);
+        if (plt === undefined || invalidPlateletCount(plt)) return null;
 
         if (![day, ldh, cr, plt].every(v => isNumeric(v) && v >= 0)) return null;
 
@@ -96,7 +103,9 @@ export const useEasixCalculation = (
         }
     }
 
-    if (n >= 2 && driIndicator !== null) {
+    if (invalidPlateletRowIds.length) {
+      classificationNote = 'Correct or remove the flagged platelet entries, then compute again.';
+    } else if (n >= 2 && driIndicator !== null) {
       try {
         // Round log2easix to 2 decimal places to match Shiny app behavior
         const observations: PatientObservation[] = labPoints.map((point) => ({
@@ -124,10 +133,13 @@ export const useEasixCalculation = (
         predictedDay120,
         classification,
         classificationNote,
+        invalidPlateletRowIds,
         eventRate2yr,
         slopeAtLandmark,
         log2easixAtLandmark,
     };
 
-  }, [labRows, driSelection]);
 };
+
+export const useEasixCalculation = (labRows: LabRow[], driSelection: DRI | '') =>
+  useMemo(() => calculateEasix(labRows, driSelection), [labRows, driSelection]);
